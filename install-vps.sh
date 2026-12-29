@@ -1,8 +1,9 @@
 #!/bin/sh
 # =====================================================================
 #  Мини-мессенджер: установка / обновление на VPS (Ubuntu 20.04+, Debian)
-#  Запуск:  bash install-vps.sh
-#  С HTTPS: CHAT_DOMAIN=chat.example.com bash install-vps.sh
+#  Запуск:  bash install-vps.sh            (HTTPS-домен вшит: chat.si2d.ru)
+#  Другой домен: CHAT_DOMAIN=chat.example.com bash install-vps.sh
+#  Без HTTPS:    CHAT_DOMAIN=off bash install-vps.sh
 #  Свой код входа: PASSWORD=мойкод bash install-vps.sh
 #  Внутри скрипта — сам messenger.js (распаковывается при установке).
 # =====================================================================
@@ -15,7 +16,9 @@ fi
 
 DIR="/opt/chat"
 PORT="${PORT:-8080}"
-DOMAIN="${CHAT_DOMAIN:-}"
+# Домен вшит по умолчанию; переопределить: CHAT_DOMAIN=chat.example.com, отключить: CHAT_DOMAIN=off
+DOMAIN="${CHAT_DOMAIN:-chat.si2d.ru}"
+case "$DOMAIN" in off|OFF|none|NONE) DOMAIN="";; esac
 PW="${PASSWORD:-}"
 FIRST=1
 [ -f "$DIR/messenger.js" ] && FIRST=0
@@ -125,11 +128,22 @@ if [ -n "$DOMAIN" ]; then
       mkdir -p /etc/caddy
     }
   fi
-  cat > /etc/caddy/Caddyfile <<EOF
+  if [ -f /etc/caddy/Caddyfile ] && ! grep -qw "$DOMAIN" /etc/caddy/Caddyfile; then
+    cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d%H%M%S)"
+    echo "  Найден существующий Caddyfile — сохраняю бэкап и добавляю блок $DOMAIN в конец."
+    cat >> /etc/caddy/Caddyfile <<EOF
+
 $DOMAIN {
     reverse_proxy localhost:$PORT
 }
 EOF
+  elif [ ! -f /etc/caddy/Caddyfile ]; then
+    cat > /etc/caddy/Caddyfile <<EOF
+$DOMAIN {
+    reverse_proxy localhost:$PORT
+}
+EOF
+  fi
   if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files 2>/dev/null | grep -q '^caddy'; then
     systemctl enable --now caddy >/dev/null 2>&1 || true
     systemctl restart caddy
@@ -150,7 +164,7 @@ if [ -n "$DOMAIN" ]; then
   echo "  Адрес чата: https://$DOMAIN"
 else
   echo "  Адрес чата: http://<IP-сервера>:$PORT/"
-  echo "  HTTPS и системные push: добавьте домен и запустите скрипт с CHAT_DOMAIN=..."
+  echo "  HTTPS и системные push: задайте домен (CHAT_DOMAIN=...) и перезапустите скрипт"
 fi
 echo "  Логи сервера: journalctl -u chat -f   (выход: Ctrl+C)"
 echo "  Перезапуск:   systemctl restart chat"
