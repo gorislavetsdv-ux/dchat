@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Вшивает анимированные смайлы QIP (колобки) в messenger.js мини-мессенджера.
+"""Вшивает анимированные смайлы QIP (колобки) и кнопку-пикер смайлов в messenger.js.
+
+Обе фазы идемпотентны: смайлы и кнопка добавляются только если их ещё нет.
 
 Запуск (python3, без внешних зависимостей; PIL опционально для сжатия):
   python3 smiles-patch.py                       # найдёт messenger.js рядом
@@ -171,6 +173,82 @@ function appendSmiles(parent, text) {
 """
     return js
 
+
+# --- фаза 2: кнопка-пикер рядом с полем ввода ---
+PICKER_HTML_OLD = (
+  "<footer>\n"
+  "  <input id=\"input\" placeholder=\"Сообщение…\" maxlength=\"2000\" autocomplete=\"off\">\n"
+  "  <button id=\"send\">➤</button>\n"
+  "</footer>")
+PICKER_HTML_NEW = (
+  "<div id=\"smilepanel\" class=\"smilepanel\"></div>\n"
+  "<footer>\n"
+  "  <input id=\"input\" placeholder=\"Сообщение…\" maxlength=\"2000\" autocomplete=\"off\">\n"
+  "  <button id=\"smiley\" title=\"Смайлы\" type=\"button\">😀</button>\n"
+  "  <button id=\"send\">➤</button>\n"
+  "</footer>")
+PICKER_CSS_OLD = "  footer { display:flex; gap:8px; padding:12px 16px; background:var(--panel); border-top:1px solid var(--line); }"
+PICKER_CSS_NEW = (
+  "  #smiley { background:none; border:none; font-size:20px; cursor:pointer; padding:2px 8px; border-radius:12px; }\n"
+  "  #smiley:hover { background:var(--field); }\n"
+  "  .smilepanel { display:none; position:fixed; left:16px; right:16px; bottom:64px; max-height:40vh; overflow-y:auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px; grid-template-columns:repeat(auto-fill,minmax(44px,1fr)); gap:2px; z-index:5; box-shadow:0 8px 24px rgba(0,0,0,.35); }\n"
+  "  .smilepanel button { background:none; border:none; padding:4px; cursor:pointer; border-radius:8px; }\n"
+  "  .smilepanel button:hover { background:var(--field); }\n"
+  "  .smilepanel img { width:28px; height:28px; display:block; }\n"
+  + PICKER_CSS_OLD)
+PICKER_JS = """// пикер смайлов: кнопка 😀 открывает панель, клик вставляет код в позицию курсора
+const smilePanel = document.getElementById('smilepanel');
+const smileBtn = document.getElementById('smiley');
+if (smilePanel && smileBtn) {
+  let spOpen = false;
+  smileBtn.addEventListener('click', () => {
+    spOpen = !spOpen;
+    smilePanel.style.display = spOpen ? 'grid' : 'none';
+    if (spOpen) input.focus();
+  });
+  document.addEventListener('click', (e) => {
+    if (!spOpen || smilePanel.contains(e.target) || e.target === smileBtn) return;
+    spOpen = false;
+    smilePanel.style.display = 'none';
+  });
+  for (const [b64, codes] of SMILE_LIST) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.title = codes[0];
+    const img = document.createElement('img');
+    img.src = 'data:image/gif;base64,' + b64;
+    img.alt = codes[0];
+    img.draggable = false;
+    b.appendChild(img);
+    b.addEventListener('click', () => {
+      const p = input.selectionStart == null ? input.value.length : input.selectionStart;
+      const code = codes[0] + ' ';
+      input.value = input.value.slice(0, p) + code + input.value.slice(p);
+      input.selectionStart = input.selectionEnd = p + code.length;
+      input.focus();
+      spOpen = false;
+      smilePanel.style.display = 'none';
+    });
+    smilePanel.appendChild(b);
+  }
+}
+"""
+def apply_picker(src):
+    if 'smilepanel' in src:
+        print('Пикер уже вшит — пропускаю фазу 2.')
+        return src
+    if src.count(PICKER_HTML_OLD) != 1:
+        print('ОШИБКА: не нашёл <footer> с полем ввода — пикер не добавлен.'); sys.exit(1)
+    src = src.replace(PICKER_HTML_OLD, PICKER_HTML_NEW)
+    if src.count(PICKER_CSS_OLD) != 1:
+        print('ОШИБКА: не нашёл CSS footer — пикер не добавлен.'); sys.exit(1)
+    src = src.replace(PICKER_CSS_OLD, PICKER_CSS_NEW)
+    if src.count(ANCHOR) != 1:
+        print('ОШИБКА: не нашёл renderBody — пикер не добавлен.'); sys.exit(1)
+    src = src.replace(ANCHOR, PICKER_JS + "\n" + ANCHOR)
+    return src
+
+
 REPL = [
  ("    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));",
   "    if (m.index > last) appendSmiles(el, text.slice(last, m.index));"),
@@ -236,6 +314,7 @@ def main():
     gifs = load_gifs(get_zip(zip_path))
     block = build_block(gifs)
     new = patch(src, block)
+    new = apply_picker(new)
     dst = out_path or mp
     if dst == mp:
         try: os.replace(mp, mp + '.bak')
